@@ -1,0 +1,64 @@
+name: Update AB Download Manager
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download latest official DMGs and calculate checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(gh release view --repo amir1376/ab-download-manager --json tagName --jq '.tagName' | sed 's/^v//')"
+          for arch in arm64 x64; do
+            url="https://github.com/amir1376/ab-download-manager/releases/download/v${version}/ABDownloadManager_${version}_mac_${arch}.dmg"
+            curl --fail --location --retry 3 --output "ABDownloadManager_${arch}.dmg" "$url"
+            sha="$(sha256sum "ABDownloadManager_${arch}.dmg" | awk '{print $1}')"
+            printf '%s\n' "$sha" > "${arch}.sha256"
+          done
+          printf '%s\n' "$version" > version
+
+      - name: Update cask
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("Casks/a/ab-download-manager.rb")
+          text = path.read_text()
+          version = Path("version").read_text().strip()
+          arm = Path("arm64.sha256").read_text().strip()
+          intel = Path("x64.sha256").read_text().strip()
+          text = re.sub(r'version "[^"]+"', f'version "{version}"', text, count=1)
+          text = re.sub(
+              r'sha256 arm:   "[0-9a-f]+",\n         intel: "[0-9a-f]+"',
+              f'sha256 arm:   "{arm}",\n         intel: "{intel}"',
+              text,
+              count=1,
+          )
+          path.write_text(text)
+          PY
+
+      - name: Commit updated cask
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- Casks/a/ab-download-manager.rb; then
+            echo "AB Download Manager is already up to date."
+            exit 0
+          fi
+          version="$(cat version)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/a/ab-download-manager.rb
+          git commit -m "ab-download-manager ${version}"
+          git push
